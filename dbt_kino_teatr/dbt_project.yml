@@ -1,0 +1,10 @@
+name: 'dbt_kino_teatr'
+version: '1.0.0'
+config-version: 2
+
+profile: 'dbt_kino_teatr'
+
+model-paths: ["models"]
+
+models:
+  dbt_kino_teatr:

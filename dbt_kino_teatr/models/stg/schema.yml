@@ -1,0 +1,51 @@
+version: 2
+
+models:
+  - name: stg_kino_teatr
+    config:
+      schema: stg
+      materialized: incremental
+      unique_key: id
+
+
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+          combination_of_columns: [id, load_date]
+
+    columns:
+      - name: id
+        description: "Уникальный идентификатор"
+        tests:
+          - unique
+          - not_null
+
+      - name: title
+        description: "Название статьи"
+        tests:
+          - not_null
+          - dbt_utils.not_empty_string
+
+      - name: comments_count
+        description: "Количество комментариев"
+        tests:
+          - not_null
+          - dbt_utils.accepted_range:
+              min_value: 0
+
+      - name: link_unique
+        description: "Уникальная часть ссылки"
+        tests:
+          - not_null
+          - dbt_utils.not_empty_string
+
+      - name: image_url_unique
+        description: "Уникальная часть фото"
+        tests:
+          - not_null
+          - dbt_utils.not_empty_string
+
+      - name: is_popular
+        description: "Флаг популярности"
+        tests:
+          - accepted_values:
+              values: [0, 1]

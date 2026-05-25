@@ -1,0 +1,218 @@
+# -- Airflow Web UI --
+#   URL: http://localhost:8080
+#   Логин: airflow
+#   Пароль: airflow
+#
+# -- PostgreSQL --
+#   Хост (изнутри контейнеров): postgres
+#   Хост (с хостовой машины): localhost
+#   Порт: 5432
+#   База данных: airflow
+#   Пользователь: airflow
+#   Пароль: airflow
+#   Connection String (изнутри): postgresql+psycopg2://airflow:airflow@postgres/airflow
+#
+# -- MinIO (S3-совместимое хранилище) --
+#   S3 API изнутри: http://minio:9000
+#   S3 API снаружи: http://localhost:9000
+#   Web Console: http://localhost:9001
+#   Access Key: minioadmin
+#   Secret Key: minioadmin
+#
+# -- ClickHouse --
+#   HTTP-интерфейс (снаружи): http://localhost:8123
+#   Native TCP (изнутри): clickhouse:9000
+#   Native TCP (снаружи): localhost:9002
+#   База данных: default
+#   Пользователь: airflow
+#   Пароль: airflow
+#
+# -- Airflow Connections (как создать в UI) --
+#   1. PostgreSQL: conn_id = postgres_default, conn_type = Postgres,
+#      host = postgres, port = 5432, schema = airflow,
+#      login = airflow, password = airflow
+#   2. ClickHouse: conn_id = clickhouse_default, conn_type = ClickHouse,
+#      host = clickhouse, port = 9000, database = default,
+#      login = airflow, password = airflow
+#   3. MinIO (S3): через сайт не вышло
+#   docker exec -it airflow_webserver airflow connections add 'minio_s3' --conn-type 'aws' --conn-login 'minioadmin' --conn-password 'minioadmin' --conn-extra '{"endpoint_url": "http://minio:9000", "verify": false}'
+
+
+
+x-airflow-common: &common
+  build: .
+  environment: &common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+    AIRFLOW__CORE__FERNET_KEY: '${FERNET_KEY:-}'
+    AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION: 'true'
+    AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
+    AIRFLOW__DATABASE__LOAD_DEFAULT_CONNECTIONS: 'false'
+    AIRFLOW__API__AUTH_BACKENDS: 'airflow.api.auth.backend.session'
+    AIRFLOW__SCHEDULER__ENABLE_HEALTH_CHECK: 'true'
+    AIRFLOW__CORE__TEST_CONNECTION: 'Enabled'
+  volumes:
+    - ./stocks:/opt/airflow/stocks
+    - ./logs:/opt/airflow/logs
+    - ./config:/opt/airflow/config
+    - ./plugins:/opt/airflow/plugins
+    - ./dags:/opt/airflow/dags
+    - ./data:/opt/airflow/data
+    - ./dbt_kino_teatr:/opt/airflow/dbt_kino_teatr
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+  postgres:
+    image: postgres:15
+    container_name: airflow_postgres   # уникальное имя
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    ports:
+      - "5432:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 10s
+    restart: always
+
+  minio:
+    image: minio/minio:latest
+    container_name: airflow_minio     # уникальное имя
+    command: server /data --console-address ":9001"
+    environment:
+      MINIO_ROOT_USER: minioadmin
+      MINIO_ROOT_PASSWORD: minioadmin
+    ports:
+      - "9000:9000"   # S3 API
+      - "9001:9001"   # Web console
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:9000/minio/health/live"]
+      interval: 30s
+      timeout: 20s
+      retries: 3
+    restart: always
+
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: airflow_clickhouse   # уникальное имя
+    ports:
+      - "8123:8123"
+      - "9002:9000"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+    volumes:
+      - clickhouse_data:/var/lib/clickhouse
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      test: ["CMD", "clickhouse-client", "--query", "SELECT 1", "--user", "airflow", "--password", "airflow"]
+      interval: 10s
+      retries: 5
+      start_period: 20s
+    restart: always
+
+  airflow-init:
+      <<: *common
+      container_name: airflow_init
+      entrypoint: /bin/bash
+      command:
+        - -c
+        - |
+          # Инициализация БД Airflow
+          airflow db init
+          
+          # Создание пользователя Airflow
+          airflow users create \
+            --username "$${_AIRFLOW_WWW_USER_USERNAME}" \
+            --firstname Admin \
+            --lastname User \
+            --role Admin \
+            --email admin@example.com \
+            --password "$${_AIRFLOW_WWW_USER_PASSWORD}"
+          
+          # Ожидание готовности PostgreSQL
+          echo "Waiting for PostgreSQL to be ready..."
+          until pg_isready -h postgres -U airflow; do
+            echo "PostgreSQL not ready yet, waiting..."
+            sleep 2
+          done
+          echo "PostgreSQL is ready!"
+          
+          # Создание схем для dbt
+          echo "Creating dbt schemas..."
+          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS raw;"
+          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS stg;"
+          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS dm;"
+          
+          echo "Schemas 'raw', 'stg' and 'dm' created successfully!"
+      environment:
+        <<: *common-env
+        _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USER:-airflow}
+        _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
+      restart: on-failure
+
+
+  webserver:
+    <<: *common
+    container_name: airflow_webserver
+    command: webserver
+    ports:
+      - "8081:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "curl --fail http://localhost:8080/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  scheduler:
+    <<: *common
+    container_name: airflow_scheduler
+    command: scheduler
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type SchedulerJob --hostname $${HOSTNAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+  triggerer:
+    <<: *common
+    container_name: airflow_triggerer
+    command: triggerer
+    healthcheck:
+      test: ["CMD-SHELL", "airflow jobs check --job-type TriggererJob --hostname $${HOSTNAME}"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+    restart: always
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+
+volumes:
+  postgres_data:
+  minio_data:
+  clickhouse_data:
