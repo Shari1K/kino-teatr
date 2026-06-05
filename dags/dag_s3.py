@@ -1,9 +1,9 @@
 from airflow.operators.empty import EmptyOperator
 from airflow import DAG
 from airflow.operators.python import PythonOperator
-from datetime import datetime, timedelta
+from datetime import datetime
 from airflow.operators.bash import BashOperator
-from scpipts.manager import data_to_s3, load_parquet_to_postgres
+from scpipts.manager import data_to_s3, load_parquet_to_postgres, load_postgres_to_click
 
 
 DBT_PATH = '/opt/airflow/dbt_kino_teatr'
@@ -11,15 +11,14 @@ DBT_PATH = '/opt/airflow/dbt_kino_teatr'
 
 default_args = {
     'owner': 'airflow',
-    'description': 'парсинг → S3 → PostgreSQL → dbt трансформации → тесты',
-    'depends_on_past': True,
+    'description': 'парсинг > S3 > PostgreSQL > dbt трансформации > тесты > dbt трансформации > Clickhouse',
 }
 
 with DAG(
-    dag_id='parse_to_s3',
+    dag_id='pars_kino_teatr',
     default_args=default_args,
-    start_date=datetime(2026, 5, 11),
-    end_date=datetime(2026, 5, 13),
+    start_date=datetime(2026, 1, 10),
+    end_date=datetime(2026, 1, 15),
     schedule='@daily',
     catchup=True,
     max_active_runs=1
@@ -52,7 +51,12 @@ with DAG(
         bash_command=f'cd {DBT_PATH} && dbt run --models mart'
     )
 
+    load_to_click= PythonOperator(
+        task_id='load_pg_to_click',
+        python_callable=load_postgres_to_click
+    )
+
     end = EmptyOperator(
         task_id=f'task_end')
 
-    start >> load_to_s3 >> load_to_pg >> run_stg_dbt >> test_stg_dbt >> run_dm_dbt >> end
+    start >> load_to_s3 >> load_to_pg >> run_stg_dbt >> test_stg_dbt >> run_dm_dbt >> load_to_click >> end

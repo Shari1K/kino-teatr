@@ -13,5 +13,6 @@ SELECT
     month,
     day,
     parsed_at,
-    load_date
+    load_date,
+    article_date
 FROM {{ ref('stg_kino_teatr') }}

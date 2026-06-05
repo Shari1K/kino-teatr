@@ -20,12 +20,14 @@ WITH ranked AS (
         month,
         day,
         load_date,
-        ROW_NUMBER() OVER (PARTITION BY id ORDER BY load_date DESC, parsed_at DESC) AS rn
+        ROW_NUMBER() OVER (PARTITION BY id ORDER BY load_date DESC, parsed_at DESC) AS rn,
+        article_date::DATE
     FROM {{ source('raw', 'raw_kino_teatr') }}
     WHERE id IS NOT NULL AND load_date IS NOT NULL
     {% if is_incremental() %}
         AND load_date >= (SELECT COALESCE(MAX(load_date), '1900-01-01') FROM {{ this }})
     {% endif %}
+
 )
 SELECT
     id,
@@ -41,6 +43,7 @@ SELECT
     year,
     month,
     day,
-    load_date
+    load_date,
+    article_date
 FROM ranked
 WHERE rn = 1

@@ -1,42 +1,46 @@
-# -- Airflow Web UI --
-#   URL: http://localhost:8080
-#   Логин: airflow
-#   Пароль: airflow
+# ============================================================================
+# ДОСТУП К СЕРВИСАМ ИЗ КОНТЕЙНЕРОВ AIRFLOW (webserver/scheduler/triggerer)
+# ============================================================================
+#   PostgreSQL:  postgres:5432
+#   MinIO (S3):  http://minio:9000
+#   ClickHouse:  clickhouse1:8123 (HTTP)  или  clickhouse1:9000 (Native)
+#                (для остальных шардов/реплик: clickhouse2, clickhouse3, clickhouse4)
 #
-# -- PostgreSQL --
-#   Хост (изнутри контейнеров): postgres
-#   Хост (с хостовой машины): localhost
-#   Порт: 5432
-#   База данных: airflow
-#   Пользователь: airflow
-#   Пароль: airflow
-#   Connection String (изнутри): postgresql+psycopg2://airflow:airflow@postgres/airflow
+# ============================================================================
+# ДОСТУП С ХОСТОВОЙ МАШИНЫ (для тестов, DBeaver, клиентов)
+# ============================================================================
+#   Airflow UI:     http://localhost:8081   (логин: airflow, пароль: airflow)
+#   PostgreSQL:     localhost:5432          (база: airflow, пользователь: airflow, пароль: airflow)
+#   MinIO Console:  http://localhost:9001   (minioadmin / minioadmin)
+#   MinIO API:      http://localhost:9000
+#   ClickHouse1:    http://localhost:8123   (нативный TCP: localhost:9002)
+#   ClickHouse2:    http://localhost:8124   (нативный TCP: localhost:9003)
+#   ClickHouse3:    http://localhost:8125   (нативный TCP: localhost:9004)
+#   ClickHouse4:    http://localhost:8126   (нативный TCP: localhost:9005)
 #
-# -- MinIO (S3-совместимое хранилище) --
-#   S3 API изнутри: http://minio:9000
-#   S3 API снаружи: http://localhost:9000
-#   Web Console: http://localhost:9001
-#   Access Key: minioadmin
-#   Secret Key: minioadmin
+# ============================================================================
+# СОЗДАНИЕ CONNECTION В AIRFLOW (выполняется автоматически при запуске)
+# ============================================================================
+# В контейнере airflow-init создаются следующие подключения (используются внутри DAG-ов):
 #
-# -- ClickHouse --
-#   HTTP-интерфейс (снаружи): http://localhost:8123
-#   Native TCP (изнутри): clickhouse:9000
-#   Native TCP (снаружи): localhost:9002
-#   База данных: default
-#   Пользователь: airflow
-#   Пароль: airflow
+# 1. postgres_default (PostgreSQL, БД Airflow)
+#    Тип:         Postgres
+#    Хост:        postgres
+#    Порт:        5432
+#    База:        airflow
+#    Логин/пароль: airflow / airflow
 #
-# -- Airflow Connections (как создать в UI) --
-#   1. PostgreSQL: conn_id = postgres_default, conn_type = Postgres,
-#      host = postgres, port = 5432, schema = airflow,
-#      login = airflow, password = airflow
-#   2. ClickHouse: conn_id = clickhouse_default, conn_type = ClickHouse,
-#      host = clickhouse, port = 9000, database = default,
-#      login = airflow, password = airflow
-#   3. MinIO (S3): через сайт не вышло
-#   docker exec -it airflow_webserver airflow connections add 'minio_s3' --conn-type 'aws' --conn-login 'minioadmin' --conn-password 'minioadmin' --conn-extra '{"endpoint_url": "http://minio:9000", "verify": false}'
-
+# 2. minio_s3 (S3-совместимое хранилище MinIO)
+#    Тип:         Amazon Web Services
+#    Логин/пароль: minioadmin / minioadmin
+#    Extra:       {"endpoint_url": "http://minio:9000", "verify": false}
+#
+# 3. clickhouse_default (ClickHouse, шард 1, реплика 1)
+#    Тип:         sqlite
+#    Хост:        clickhouse1
+#    Порт:        8123
+#    База:        default
+#    Логин/пароль: airflow / airflow
 
 
 x-airflow-common: &common
@@ -66,7 +70,7 @@ x-airflow-common: &common
 services:
   postgres:
     image: postgres:15
-    container_name: airflow_postgres   # уникальное имя
+    container_name: airflow_postgres
     environment:
       POSTGRES_USER: airflow
       POSTGRES_PASSWORD: airflow
@@ -84,14 +88,14 @@ services:
 
   minio:
     image: minio/minio:latest
-    container_name: airflow_minio     # уникальное имя
+    container_name: airflow_minio
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: minioadmin
       MINIO_ROOT_PASSWORD: minioadmin
     ports:
-      - "9000:9000"   # S3 API
-      - "9001:9001"   # Web console
+      - "9000:9000"
+      - "9001:9001"
     volumes:
       - minio_data:/data
     healthcheck:
@@ -101,9 +105,29 @@ services:
       retries: 3
     restart: always
 
-  clickhouse:
+  # ZooKeeper для координации репликации ClickHouse
+  zookeeper:
+    image: zookeeper:3.8.3
+    container_name: zookeeper
+    ports:
+      - "2181:2181"
+    environment:
+      ZOO_PORT: 2181
+      ZOO_TICK_TIME: 2000
+      ZOO_INIT_LIMIT: 10
+      ZOO_SYNC_LIMIT: 5
+      ZOO_DATA_DIR: /data
+      ZOO_DATA_LOG_DIR: /datalog
+      ZOO_STANDALONE_ENABLED: "true"
+    volumes:
+      - zookeeper_data:/data
+      - zookeeper_datalog:/datalog
+    restart: always
+
+  # --- ClickHouse шард 1, реплика 1 ---
+  clickhouse1:
     image: clickhouse/clickhouse-server:24.8
-    container_name: airflow_clickhouse   # уникальное имя
+    container_name: airflow_clickhouse1
     ports:
       - "8123:8123"
       - "9002:9000"
@@ -112,57 +136,200 @@ services:
       CLICKHOUSE_USER: airflow
       CLICKHOUSE_PASSWORD: airflow
     volumes:
-      - clickhouse_data:/var/lib/clickhouse
+      - clickhouse1_data:/var/lib/clickhouse
+      - ./clickhouse1-config.d:/etc/clickhouse-server/config.d
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --host=127.0.0.1 --user=airflow --password=airflow --query='SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
     ulimits:
       nofile:
         soft: 262144
         hard: 262144
-    healthcheck:
-      test: ["CMD", "clickhouse-client", "--query", "SELECT 1", "--user", "airflow", "--password", "airflow"]
-      interval: 10s
-      retries: 5
-      start_period: 20s
+    depends_on:
+      - zookeeper
     restart: always
 
+  # --- ClickHouse шард 1, реплика 2 ---
+  clickhouse2:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: airflow_clickhouse2
+    ports:
+      - "8124:8123"
+      - "9003:9000"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+    volumes:
+      - clickhouse2_data:/var/lib/clickhouse
+      - ./clickhouse2-config.d:/etc/clickhouse-server/config.d
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --host=127.0.0.1 --user=airflow --password=airflow --query='SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    depends_on:
+      - zookeeper
+    restart: always
+
+  # --- ClickHouse шард 2, реплика 1 ---
+  clickhouse3:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: airflow_clickhouse3
+    ports:
+      - "8125:8123"   # HTTP
+      - "9004:9000"   # Native
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+    volumes:
+      - clickhouse3_data:/var/lib/clickhouse
+      - ./clickhouse3-config.d:/etc/clickhouse-server/config.d
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --host=127.0.0.1 --user=airflow --password=airflow --query='SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    depends_on:
+      - zookeeper
+    restart: always
+
+  # --- ClickHouse шард 2, реплика 2 ---
+  clickhouse4:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: airflow_clickhouse4
+    ports:
+      - "8126:8123"
+      - "9005:9000"
+    environment:
+      CLICKHOUSE_DB: default
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+    volumes:
+      - clickhouse4_data:/var/lib/clickhouse
+      - ./clickhouse4-config.d:/etc/clickhouse-server/config.d
+    healthcheck:
+      test: ["CMD-SHELL", "clickhouse-client --host=127.0.0.1 --user=airflow --password=airflow --query='SELECT 1'"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    depends_on:
+      - zookeeper
+    restart: always
+
+  # --- Airflow сервисы (без изменений) ---
   airflow-init:
-      <<: *common
-      container_name: airflow_init
-      entrypoint: /bin/bash
-      command:
-        - -c
-        - |
-          # Инициализация БД Airflow
-          airflow db init
-          
-          # Создание пользователя Airflow
-          airflow users create \
+    <<: *common
+    container_name: airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db init
+        airflow users create \
             --username "$${_AIRFLOW_WWW_USER_USERNAME}" \
             --firstname Admin \
             --lastname User \
             --role Admin \
             --email admin@example.com \
             --password "$${_AIRFLOW_WWW_USER_PASSWORD}"
-          
-          # Ожидание готовности PostgreSQL
-          echo "Waiting for PostgreSQL to be ready..."
-          until pg_isready -h postgres -U airflow; do
-            echo "PostgreSQL not ready yet, waiting..."
-            sleep 2
-          done
-          echo "PostgreSQL is ready!"
-          
-          # Создание схем для dbt
-          echo "Creating dbt schemas..."
-          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS raw;"
-          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS stg;"
-          PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS dm;"
-          
-          echo "Schemas 'raw', 'stg' and 'dm' created successfully!"
-      environment:
-        <<: *common-env
-        _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USER:-airflow}
-        _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
-      restart: on-failure
+        until pg_isready -h postgres -U airflow; do sleep 2; done
+        
+        # --- Создание схем raw, stg, dm ---
+        PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS raw;"
+        PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS stg;"
+        PGPASSWORD=airflow psql -h postgres -U airflow -d airflow -c "CREATE SCHEMA IF NOT EXISTS dm;"
+        echo "Schemas 'raw', 'stg' and 'dm' created successfully!"
+        
+        # --- СОЗДАНИЕ КОННЕКТОВ К БД ---
+        echo "🔌 Creating Airflow connections..."
+        airflow connections add 'postgres_default' \
+            --conn-type 'postgres' \
+            --conn-host 'postgres' \
+            --conn-port '5432' \
+            --conn-login 'airflow' \
+            --conn-password 'airflow' \
+            --conn-schema 'airflow'
+        
+        airflow connections add 'minio_s3' \
+            --conn-type 'aws' \
+            --conn-login 'minioadmin' \
+            --conn-password 'minioadmin' \
+            --conn-extra '{"endpoint_url": "http://minio:9000", "verify": false}'
+        
+        airflow connections add 'clickhouse_default' \
+            --conn-type 'sqlite' \
+            --conn-host 'clickhouse1' \
+            --conn-port '9000' \
+            --conn-login 'airflow' \
+            --conn-password 'airflow' \
+            --conn-schema 'default'
+        
+        echo "✅ All connections created."
+    environment:
+      <<: *common-env
+      _AIRFLOW_WWW_USER_USERNAME: ${AIRFLOW_USER:-airflow}
+      _AIRFLOW_WWW_USER_PASSWORD: ${AIRFLOW_PASSWORD:-airflow}
+    restart: on-failure
+  
+
+  clickhouse-init:
+    image: clickhouse/clickhouse-server:24.8
+    container_name: airflow_clickhouse_init
+    volumes:
+      - ./clickhouse/init:/init-scripts
+    environment:
+      CLICKHOUSE_HOST: clickhouse1
+      CLICKHOUSE_USER: airflow
+      CLICKHOUSE_PASSWORD: airflow
+    entrypoint: [ "/bin/sh", "-c" ]
+    command:
+      - |
+        echo 'Waiting for ClickHouse (clickhouse1) to be ready...'
+        until clickhouse-client --host clickhouse1 --user airflow --password airflow -q 'SELECT 1'; do
+          echo 'ClickHouse not ready, waiting...'
+          sleep 2
+        done
+        echo 'ClickHouse is ready. Running init scripts...'
+        ls -la /init-scripts/
+        for f in /init-scripts/*.sql; do
+          echo "Executing $$f"
+          clickhouse-client --host clickhouse1 --user airflow --password airflow --multiquery < "$$f"
+          if [ $$? -ne 0 ]; then
+            echo "ERROR executing $$f"
+            exit 1
+          fi
+        done
+        echo 'Init scripts finished.'
+    restart: 'no'
+    depends_on:
+      clickhouse1:
+        condition: service_healthy
+      clickhouse2:
+        condition: service_healthy
+      clickhouse3:
+        condition: service_healthy
+      clickhouse4:
+        condition: service_healthy
 
 
   webserver:
@@ -215,4 +382,9 @@ services:
 volumes:
   postgres_data:
   minio_data:
-  clickhouse_data:
+  clickhouse1_data:
+  clickhouse2_data:
+  clickhouse3_data:
+  clickhouse4_data:
+  zookeeper_data:
+  zookeeper_datalog:

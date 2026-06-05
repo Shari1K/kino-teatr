@@ -1,4 +1,5 @@
 import os
+import logging
 import mimetypes
 import requests
 import pandas as pd
@@ -6,6 +7,8 @@ from datetime import datetime
 from bs4 import BeautifulSoup
 from urllib.parse import urljoin
 
+
+logger = logging.getLogger(__name__)
 BASE_URL = 'https://www.kino-teatr.ru'
 HEADERS = {
     'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/125.0.0.0 Safari/537.36'
@@ -19,7 +22,7 @@ def fetch_page(url):
         response.raise_for_status()
         return response.text
     except requests.RequestException as e:
-        print(f'Error fetching page: {e}')
+        logger.error(f'Ошибка при загрузке страницы: {e}')
         return None
 
 
@@ -28,7 +31,7 @@ def find_news_articles(html):
     soup = BeautifulSoup(html, 'html.parser')
     news_section = soup.find('div', class_='category_header_nolink')
     if not news_section:
-        print('News section not found')
+        logger.warning('Блок новостей не найден на странице')
         return []
 
     content_block = news_section.find_parent('div', class_='content_block')
@@ -58,15 +61,14 @@ def download_image(image_url):
                 ct = mimetypes.guess_type(image_url)[0] or 'image/jpeg'
             return image_bytes, ct
         else:
-            print(f'Image returned status {img_resp.status_code}')
+            logger.warning(f'Изображение вернуло статус {img_resp.status_code}')
     except Exception as e:
-        print(f'Failed to download image: {e}')
+        logger.error(f'Не удалось скачать изображение: {e}')
     return None, None
 
 
 # Извлечение изображения
 def extract_image_url(article):
-
     img_tag = article.find('img')
     if not img_tag:
         return None
@@ -81,21 +83,20 @@ def extract_image_url(article):
 # Парсинг даты
 def parse_date_time(time_elem):
     date_text = ''
-    date_full = None
+    article_date = None
     if time_elem:
         date_text = time_elem.text.strip()
-        date_full_str = time_elem.get('datetime', '')
-        if date_full_str:
+        article_date_str = time_elem.get('datetime', '')
+        if article_date_str:
             try:
-                date_full = pd.to_datetime(date_full_str)
+                article_date = pd.to_datetime(article_date_str)
             except Exception:
                 pass
-    return date_text, date_full
+    return date_text, article_date
 
 
 # Извлечение всех данных одной новости в словарь
 def extract_news_item(article, year, month, day, parsed_at):
-
     # ссылка и ID
     link_elem = article.find('a', class_='preview_click_stat')
     object_id = link_elem.get('data-object-id', '')
@@ -111,7 +112,7 @@ def extract_news_item(article, year, month, day, parsed_at):
 
     # дата
     time_elem = article.find('time')
-    date_text, date_full = parse_date_time(time_elem)
+    date_text, article_date = parse_date_time(time_elem)
 
     # количество комментариев
     comments_elem = article.find('span', class_='prev_block_comments_q')
@@ -129,7 +130,7 @@ def extract_news_item(article, year, month, day, parsed_at):
         'title': title,
         'anons': anons,
         'date': date_text,
-        'date_full': date_full,
+        'article_date': article_date,
         'comments_count': comments_count,
         'link': link,
         'parsed_at': parsed_at,
@@ -142,37 +143,44 @@ def extract_news_item(article, year, month, day, parsed_at):
     }
 
 
-# Главная функция парсингаВозвращает список новостей в виде словаре
+# Главная функция парсинга. Возвращает список новостей в виде словарей
 def pars_kino_teatr(date='2026-05-10'):
     dt = datetime.strptime(date, '%Y-%m-%d')
     year, month, day = dt.year, dt.month, dt.day
     url = f'{BASE_URL}/kino/news/y{year}/{month}-{day}/'
 
+    logger.info(f'Начинаем парсинг страницы: {url}')
+
     html = fetch_page(url)
     if html is None:
+        logger.error('Не удалось получить HTML страницы')
         return []
 
     articles = find_news_articles(html)
     if not articles:
+        logger.warning('На странице не найдено новостей')
         return []
+
+    logger.info(f'Найдено новостей: {len(articles)}')
 
     current_time = datetime.now()
     all_news = []
-    for article in articles:
+    for idx, article in enumerate(articles, 1):
         try:
             item = extract_news_item(article, year, month, day, current_time)
             all_news.append(item)
+            logger.debug(f'Обработана новость {idx}: {item["title"]}')
         except Exception as e:
-            print(f'Error processing an article: {e}')
+            logger.exception(f'Ошибка при обработке новости {idx}: {e}')
             continue
 
     return all_news
 
 
-# Вывод для отладки
+# Вывод информации о новостях с сохранением изображений (теперь через logging)
 def print_news(news_list):
     if not news_list:
-        print('No news found')
+        logger.info('Новости не найдены')
         return
 
     output_dir = 'downloaded_images'
@@ -180,20 +188,18 @@ def print_news(news_list):
 
     for i, news in enumerate(news_list, 1):
         image_bytes = news.get('image_bytes')
+        ext = 'jpg'
         if image_bytes:
-            # определение расширения из content_type
             ct = news.get('image_content_type', '')
             if ct and '/' in ct:
                 ext = ct.split('/')[-1]
                 if ext == 'jpeg':
                     ext = 'jpg'
-            else:
-                ext = 'jpg'
-            img_info = f'{len(image_bytes)} bytes'
+            img_info = f'{len(image_bytes)} байт'
         else:
-            img_info = 'no image'
+            img_info = 'нет изображения'
 
-        print(f'{i}. {news["title"]} | image: {img_info}')
+        logger.info(f'{i}. {news["title"]} | изображение: {img_info}')
 
         if image_bytes:
             safe_id = news.get('id', str(i))
@@ -202,11 +208,14 @@ def print_news(news_list):
             try:
                 with open(filepath, 'wb') as f:
                     f.write(image_bytes)
-                print(f'   -> saved to {filepath}')
+                logger.info(f'   -> сохранено в {filepath}')
             except Exception as e:
-                print(f'   -> failed to save image: {e}')
+                logger.error(f'   -> не удалось сохранить изображение: {e}')
 
 
 if __name__ == '__main__':
+    logging.basicConfig(level=logging.INFO,
+                        format='%(asctime)s - %(levelname)s - %(message)s',
+                        datefmt='%H:%M:%S')
     data = pars_kino_teatr()
     print_news(data)
