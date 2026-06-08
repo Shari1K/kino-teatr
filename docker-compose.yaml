@@ -62,7 +62,6 @@ x-airflow-common: &common
     - ./plugins:/opt/airflow/plugins
     - ./dags:/opt/airflow/dags
     - ./data:/opt/airflow/data
-    - ./dbt_kino_teatr:/opt/airflow/dbt_kino_teatr
   depends_on:
     postgres:
       condition: service_healthy
